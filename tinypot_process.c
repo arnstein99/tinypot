@@ -1,5 +1,6 @@
 #include <stdlib.h>
 #include <unistd.h>
+#include <signal.h>
 #include <string.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -43,6 +44,10 @@ static const int shtup_sndbuf = 1048;
 static const unsigned  NORMAL_MAX_DELAY = 14;
 static const unsigned YAWN_MAX_DELAY = 150;
 
+/* Running total of network I/O bytes */
+static unsigned long long int bandwidth_bytes = 0;
+static volatile sig_atomic_t s_signal_status = 0;
+
 /* Seconds to wait before forcing a newline on output */
 #define LINE_WAIT 9
 
@@ -66,6 +71,7 @@ static int timed_read(
     int d, void* buf, size_t nbyte, const struct timeval* deadline);
 static int timed_write(
     int d, void* buf, size_t nbyte, int wait_time);
+static void signal_handler (int signal);
 static void subtractfrom(struct timeval* big, const struct timeval* small);
 
 static pthread_mutex_t print_mutex = PTHREAD_MUTEX_INITIALIZER;
@@ -73,11 +79,23 @@ static pthread_mutex_t print_mutex = PTHREAD_MUTEX_INITIALIZER;
 void process_init(void)
 {
     ccounter_init(Max_Connections, &ccm);
+    signal (SIGHUP, signal_handler);
+    signal (SIGINT, signal_handler);
 }
 
 void process_destroy(void)
 {
     ccounter_destroy(&ccm);
+}
+
+void process_report(void)
+{
+    pthread_mutex_lock(&print_mutex);
+    printf("==========================================\n");
+    printf("             Bandwidth report\n");
+    printf("%lld bytes of network traffic\n", bandwidth_bytes);
+    printf("==========================================\n");
+    pthread_mutex_unlock(&print_mutex);
 }
 
 int process_connection(
@@ -90,6 +108,19 @@ int process_connection(
     struct sockaddr_in addr;
     socklen_t addrlen = (socklen_t)sizeof(addr);
     struct Arg* parg;
+
+    /* Process pending signals before going any further */
+    switch (s_signal_status)
+    {
+    case SIGHUP:
+        process_report();
+        s_signal_status = 0;
+        break;
+    case SIGINT:
+        process_report();
+        exit(EXIT_SUCCESS);
+        break;
+    }
 
     optval = 1;
     if (setsockopt(
@@ -197,6 +228,7 @@ static void* login_worker(void* arg)
 
     fprintf(writeFD, "login: ");
     fflush(writeFD);
+    bandwidth_bytes += 7;
     timestamp(stdout, parg->con_num, 0);
     printf("open cnxn %s -> ", inet_ntoa(parg->addr.sin_addr));
     client_count = ccounter_query(&ccm);
@@ -223,6 +255,7 @@ static void* login_worker(void* arg)
             break;
         case 1:
             /* Got a character, keep going */
+            ++bandwidth_bytes;
             break;
         case -1:
             /* Read error */
@@ -278,7 +311,10 @@ static void* login_worker(void* arg)
             printing = 1;
         }
         if (iline > 1)
+        {
             putc(chr, writeFD);
+            ++bandwidth_bytes;
+        }
         putchar(chr);
         if (chr == '\n')
         {
@@ -288,10 +324,12 @@ static void* login_worker(void* arg)
             if (iline == 0)
             {
                 fprintf(writeFD, "Password: ");
+                bandwidth_bytes += 10;
             }
             else
             {
                 fprintf(writeFD, "$ ");
+                bandwidth_bytes += 2;
             }
             ++iline;
             fflush(writeFD);
@@ -439,6 +477,7 @@ static void* shtup_worker(void* arg)
         else
         {
             shtup_count += retval;
+            bandwidth_bytes += retval;
         }
     }
 
@@ -589,7 +628,7 @@ static int timed_read(
         {
             fprintf(stderr, "Unexpected revents value %d (3)\n",
                 pfd.revents);
-            exit(1);
+            exit(EXIT_FAILURE);
         }
         /* Programming note: POLLHUP and POLLERR are ignored here. */
         retval = read(d, buf, nbyte);
@@ -621,4 +660,9 @@ static void subtractfrom(struct timeval* big, const struct timeval* small)
         big->tv_usec += e6;
     }
     big->tv_usec -= small->tv_usec;
+}
+
+static void signal_handler (int signal)
+{
+    s_signal_status = signal;
 }

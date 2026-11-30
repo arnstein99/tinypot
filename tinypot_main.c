@@ -1,10 +1,11 @@
-static const char* version = "2.6.1";
+static const char* version = "2.7.0";
 
 #include <sys/types.h>
 #include <sys/socket.h>
 #include <sys/poll.h>
 #include <netinet/in.h>
 #include <arpa/inet.h>
+#include <errno.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -176,6 +177,8 @@ int main(int argc, char* argv[])
         int status = poll(pds, num_ports, -1);
         if (status < 0)
         {
+            /* Accomodate the process signal handler */
+            if (errno == EINTR) continue;
             perror("poll failed");
             exit(EXIT_FAILURE);
         }
@@ -208,6 +211,7 @@ int main(int argc, char* argv[])
         }
     }
 
+    process_report();
     process_destroy();
     return EXIT_SUCCESS;
 }
