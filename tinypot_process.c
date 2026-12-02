@@ -53,6 +53,8 @@ static volatile sig_atomic_t s_signal_status = 0;
 
 struct Arg
 {
+    struct Arg* prev;
+    struct Arg* next;
     int con_num;
     int port_num;
     int socketFD;
@@ -60,6 +62,10 @@ struct Arg
     struct sockaddr_in addr;
     unsigned final_delay;
 };
+static struct Arg s_clients;
+static unsigned int s_cum_connections;
+static void s_client_link(struct Arg* arg);
+static void s_client_unlink(struct Arg* arg);
 
 static void* login_worker(void* arg);
 static void* shtup_worker(void* arg);
@@ -78,6 +84,7 @@ static pthread_mutex_t print_mutex = PTHREAD_MUTEX_INITIALIZER;
 
 void process_init(void)
 {
+    s_clients.prev = s_clients.next = &s_clients;
     ccounter_init(Max_Connections, &ccm);
     signal (SIGHUP, signal_handler);
     signal (SIGINT, signal_handler);
@@ -90,11 +97,19 @@ void process_destroy(void)
 
 void process_report(void)
 {
+    struct Arg* parg;
     pthread_mutex_lock(&print_mutex);
-    printf("==========================================\n");
+    printf("==============================================================\n");
     printf("             Bandwidth report\n");
-    printf("%lld bytes of network traffic\n", bandwidth_bytes);
-    printf("==========================================\n");
+    printf("Cumulative %d clients and %lld bytes of network traffic.\n",
+        s_cum_connections, bandwidth_bytes);
+    printf("Current %d clients:\n", ccounter_query(&ccm));
+    for (parg = s_clients.next ; parg != &s_clients ; parg = parg->next)
+    {
+        printf("%5d %s:%d\n",
+            parg->con_num, inet_ntoa(parg->addr.sin_addr), parg->port_num);
+    }
+    printf("==============================================================\n");
     pthread_mutex_unlock(&print_mutex);
 }
 
@@ -154,6 +169,7 @@ int process_connection(
     /* See above comment */
     ccounter_release(&ccm);
 
+    s_cum_connections = con_num;
     parg->con_num = con_num;
     parg->port_num = port_num;
     parg->socketFD = socketFD;
@@ -235,6 +251,8 @@ static void* login_worker(void* arg)
     printf("%s:%d (%d)\n",
         inet_ntoa(local_sa.sin_addr), parg->port_num, client_count);
     fflush(stdout);
+    /* Lock early to be inside the mutext */
+    s_client_link(parg);
     pthread_mutex_unlock(&print_mutex);
     printing = 0;
     finished = false;
@@ -366,6 +384,8 @@ static void* login_worker(void* arg)
     client_count = ccounter_query(&ccm) - 1;
     printf(" (%d)\n", client_count);
     fflush(stdout);
+    /* Unlink early to be inside the mutex */
+    s_client_unlink(parg);
     pthread_mutex_unlock(&print_mutex);
     printing = 0;
 
@@ -428,8 +448,9 @@ static void* shtup_worker(void* arg)
     client_count = ccounter_query(&ccm);
     printf("%s:%d (%d)\n",
         inet_ntoa(local_sa.sin_addr), parg->port_num, client_count);
+    /* Lock early to be inside the mutex */
+    s_client_link(parg);
     pthread_mutex_unlock(&print_mutex);
-
     for (shtup_count = 0 ; shtup_count < shtup_max ; )
     {
         if ((shtup_count % shtup_modulus) == 0)
@@ -504,6 +525,8 @@ static void* shtup_worker(void* arg)
     client_count = ccounter_query(&ccm) - 1;
     printf(" (%d)\n", client_count);
     fflush(stdout);
+    /* Unlock early to be inside the mutex */
+    s_client_unlink(parg);
     pthread_mutex_unlock(&print_mutex);
 
     /* This fails so often with "endpoint is not connected" that it is not
@@ -661,6 +684,21 @@ static void subtractfrom(struct timeval* big, const struct timeval* small)
     }
     big->tv_usec -= small->tv_usec;
 }
+
+static void s_client_link(struct Arg* parg)
+{
+    parg->prev           = s_clients.prev;
+    parg->next           = &s_clients;
+    s_clients.prev->next = parg;
+    s_clients.prev       = parg;
+}
+
+static void s_client_unlink(struct Arg* parg)
+{
+    parg->prev->next = parg->next;
+    parg->next->prev = parg->prev;
+}
+
 
 static void signal_handler (int signal)
 {
