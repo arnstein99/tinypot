@@ -100,7 +100,7 @@ void process_report(void)
     struct Arg* parg;
     pthread_mutex_lock(&print_mutex);
     printf("==============================================================\n");
-    printf("             Bandwidth report\n");
+    printf("                      Bandwidth report\n");
     printf("Cumulative %d clients and %lld bytes of network traffic.\n",
         s_cum_connections, bandwidth_bytes);
     printf("Current %d clients:\n", ccounter_query(&ccm));
@@ -123,19 +123,6 @@ int process_connection(
     struct sockaddr_in addr;
     socklen_t addrlen = (socklen_t)sizeof(addr);
     struct Arg* parg;
-
-    /* Process pending signals before going any further */
-    switch (s_signal_status)
-    {
-    case SIGHUP:
-        process_report();
-        s_signal_status = 0;
-        break;
-    case SIGINT:
-        process_report();
-        exit(EXIT_SUCCESS);
-        break;
-    }
 
     optval = 1;
     if (setsockopt(
@@ -542,6 +529,7 @@ static void timestamp(FILE* fd, int con_num, int colon)
 {
     fprintf(fd, "%s #%d", my_time(), con_num);
     fprintf(fd, "%s ", (colon ? ":" : " "));
+    fflush(fd);
 }
 
 char* my_time(void)
@@ -699,6 +687,20 @@ static void s_client_unlink(struct Arg* parg)
     parg->next->prev = parg->prev;
 }
 
+void process_signal(void)
+{
+    switch (s_signal_status)
+    {
+    case SIGHUP:
+        process_report();
+        s_signal_status = 0;
+        break;
+    case SIGINT:
+        process_report();
+        exit(EXIT_SUCCESS);
+        break;
+    }
+}
 
 static void signal_handler (int signal)
 {
