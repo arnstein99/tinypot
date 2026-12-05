@@ -1,4 +1,4 @@
-static const char* version = "2.7.2";
+static const char* version = "2.7.3";
 
 #include <sys/types.h>
 #include <sys/socket.h>

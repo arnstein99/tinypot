@@ -15,8 +15,8 @@
 #include "tinypot_counter.h"
 #include "tinypot_process.h"
 static const unsigned long e9 =  1000000000;
-static const unsigned long e5 =  100000;
 static const unsigned long e6 =  1000000;
+static const unsigned long e5 =  100000;
 static counter_control ccm;
 
 /*
@@ -49,7 +49,7 @@ static unsigned long long int bandwidth_bytes = 0;
 static volatile sig_atomic_t s_signal_status = 0;
 
 /* Seconds to wait before forcing a newline on output */
-#define LINE_WAIT 9
+#define LINE_WAIT 2
 
 struct Arg
 {
@@ -79,6 +79,7 @@ static int timed_write(
     int d, void* buf, size_t nbyte, int wait_time);
 static void signal_handler (int signal);
 static void subtractfrom(struct timeval* big, const struct timeval* small);
+static void print_num(FILE* fd, unsigned long long number);
 
 static pthread_mutex_t print_mutex = PTHREAD_MUTEX_INITIALIZER;
 
@@ -99,17 +100,24 @@ void process_report(void)
 {
     struct Arg* parg;
     pthread_mutex_lock(&print_mutex);
-    printf("==============================================================\n");
-    printf("                      Bandwidth report\n");
-    printf("Cumulative %d clients and %lld bytes of network traffic.\n",
-        s_cum_connections, bandwidth_bytes);
-    printf("Current %d clients:\n", ccounter_query(&ccm));
+    fprintf(stderr,
+        "==================================================================\n");
+    timestamp(stderr, 0, 0);
+    fprintf(stderr, "     Bandwidth report\n");
+    fprintf(stderr,
+        "------------------------------------------------------------------\n");
+    fprintf(stderr, "Cumulative %d clients and ", s_cum_connections);
+    print_num(stderr, bandwidth_bytes);
+    fprintf(stderr, " bytes of network traffic.\n");
+    fprintf(stderr, "Current %d clients:\n", ccounter_query(&ccm));
     for (parg = s_clients.next ; parg != &s_clients ; parg = parg->next)
     {
-        printf("%5d %s:%d\n",
+        fprintf(stderr, "%5d %s:%d\n",
             parg->con_num, inet_ntoa(parg->addr.sin_addr), parg->port_num);
     }
-    printf("==============================================================\n");
+    fprintf(stderr,
+        "==================================================================\n");
+    fflush(stderr);
     pthread_mutex_unlock(&print_mutex);
 }
 
@@ -492,23 +500,8 @@ static void* shtup_worker(void* arg)
     pthread_mutex_lock(&print_mutex);
     timestamp(stdout, parg->con_num, 0);
     printf("close cnxn: ");
-    if (shtup_count >= 1000000)
-    {
-        /* Units of 100000 */
-        shtup_count = (shtup_count + 50000) / 100000;
-        unsigned long millions = shtup_count / 10;
-        unsigned long tenths   = shtup_count % 10;
-        printf("%lu.%lum bytes sent", millions, tenths);
-    }
-    else if (shtup_count >= 10000)
-    {
-        shtup_count = (shtup_count + 500) / 1000;
-        printf("%luk bytes sent", shtup_count);
-    }
-    else
-    {
-        printf("%lu bytes sent", shtup_count);
-    }
+    print_num(stdout, shtup_count);
+    printf(" bytes sent");
     client_count = ccounter_query(&ccm) - 1;
     printf(" (%d)\n", client_count);
     fflush(stdout);
@@ -705,4 +698,25 @@ void process_signal(void)
 static void signal_handler (int signal)
 {
     s_signal_status = signal;
+}
+
+static void print_num(FILE* fd, unsigned long long number)
+{
+    if (number >= e6)
+    {
+        /* Units of 100000 */
+        number = (number + 50000) / e5;
+        unsigned long long millions = number / 10;
+        unsigned long long tenths   = number % 10;
+        fprintf(fd, "%llu.%lluM", millions, tenths);
+    }
+    else if (number >= 10000)
+    {
+        number = (number + 500) / 1000;
+        fprintf(fd, "%lluK", number);
+    }
+    else
+    {
+        fprintf(fd, "%llu", number);
+    }
 }
