@@ -46,7 +46,6 @@ static const unsigned YAWN_MAX_DELAY = 150;
 
 /* Running total of network I/O bytes */
 static unsigned long long int bandwidth_bytes = 0;
-static volatile sig_atomic_t s_signal_status = 0;
 
 /* Seconds to wait before forcing a newline on output */
 #define LINE_WAIT 2
@@ -99,17 +98,17 @@ void process_destroy(void)
 void process_report(void)
 {
     struct Arg* parg;
-    pthread_mutex_lock(&print_mutex);
+    fprintf(stderr, "\n");
     fprintf(stderr,
         "==================================================================\n");
     timestamp(stderr, 0, 0);
     fprintf(stderr, "     Bandwidth report\n");
     fprintf(stderr,
         "------------------------------------------------------------------\n");
-    fprintf(stderr, "Cumulative %d clients and ", s_cum_connections);
+    fprintf(stderr, "Cumulative %d connections and ", s_cum_connections);
     print_num(stderr, bandwidth_bytes);
     fprintf(stderr, " bytes of network traffic.\n");
-    fprintf(stderr, "Current %d clients:\n", ccounter_query(&ccm));
+    fprintf(stderr, "Current %d connections:\n", ccounter_query(&ccm));
     for (parg = s_clients.next ; parg != &s_clients ; parg = parg->next)
     {
         fprintf(stderr, "%5d %s:%d\n",
@@ -118,7 +117,6 @@ void process_report(void)
     fprintf(stderr,
         "==================================================================\n");
     fflush(stderr);
-    pthread_mutex_unlock(&print_mutex);
 }
 
 int process_connection(
@@ -520,7 +518,15 @@ static void* shtup_worker(void* arg)
 
 static void timestamp(FILE* fd, int con_num, int colon)
 {
-    fprintf(fd, "%s #%d", my_time(), con_num);
+    fprintf(fd, "%s ", my_time());
+    if (con_num)
+    {
+        fprintf(fd, "#%d", con_num);
+    }
+    else
+    {
+        fprintf(fd, "   ");
+    }
     fprintf(fd, "%s ", (colon ? ":" : " "));
     fflush(fd);
 }
@@ -680,24 +686,21 @@ static void s_client_unlink(struct Arg* parg)
     parg->next->prev = parg->prev;
 }
 
-void process_signal(void)
+static void signal_handler (int signal)
 {
-    switch (s_signal_status)
+    switch (signal)
     {
     case SIGHUP:
         process_report();
-        s_signal_status = 0;
         break;
     case SIGINT:
         process_report();
         exit(EXIT_SUCCESS);
         break;
+    default:
+        fprintf(stderr, "\nProgramming error: unexpected signal %d\n", signal);
+        exit(1);
     }
-}
-
-static void signal_handler (int signal)
-{
-    s_signal_status = signal;
 }
 
 static void print_num(FILE* fd, unsigned long long number)

@@ -1,4 +1,4 @@
-static const char* version = "2.7.3";
+static const char* version = "2.7.4";
 
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -178,11 +178,7 @@ int main(int argc, char* argv[])
         if (status < 0)
         {
             /* Accomodate the process signal handler */
-            if (errno == EINTR)
-            {
-                process_signal();
-                continue;
-            }
+            if (errno == EINTR) continue;
             perror("poll failed");
             exit(EXIT_FAILURE);
         }
