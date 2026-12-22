@@ -61,7 +61,9 @@ struct Arg
     struct sockaddr_in addr;
     unsigned final_delay;
 };
+/* The next two items must be protected by the print mutex */
 static struct Arg s_clients;
+static unsigned s_client_count = 0;
 static unsigned int s_cum_connections;
 static void s_client_link(struct Arg* arg);
 static void s_client_unlink(struct Arg* arg);
@@ -109,7 +111,7 @@ void process_report(void)
     fprintf(stderr, "Cumulative %d connections and ", s_cum_connections);
     print_num(stderr, bandwidth_bytes);
     fprintf(stderr, " bytes of network traffic.\n");
-    fprintf(stderr, "Current %d connections:\n", ccounter_query(&ccm));
+    fprintf(stderr, "Current %d connections:\n", s_client_count);
     for (parg = s_clients.next ; parg != &s_clients ; parg = parg->next)
     {
         fprintf(stderr, "%5d %s:%d\n",
@@ -209,7 +211,6 @@ int process_connection (Mode mode, int con_num, int port_num, int socketFD)
 static void* login_worker(void* arg)
 {
     char chr;
-    int client_count;
     int retval;
     FILE* writeFD;
     struct sockaddr_in local_sa;
@@ -223,7 +224,7 @@ static void* login_worker(void* arg)
     int iline = 0;
     bool finished;
 
-    /* Accounting, including a semaphore hold. */
+    /* This prevents an excessive number of open file handles */
     ccounter_request(&ccm);
 
     /* Lock mutex early to keep connection numbers (con_num) in order. */
@@ -252,17 +253,16 @@ static void* login_worker(void* arg)
         pthread_exit(NULL);
     }
 
+    /* Link client inside the mutex */
+    s_client_link(parg);
     fprintf(writeFD, "login: ");
     fflush(writeFD);
     bandwidth_bytes += 7;
     timestamp(stdout, parg->con_num, 0);
     printf("open cnxn %s -> ", inet_ntoa(parg->addr.sin_addr));
-    client_count = ccounter_query(&ccm);
     printf("%s:%d (%d)\n",
-        inet_ntoa(local_sa.sin_addr), parg->port_num, client_count);
+        inet_ntoa(local_sa.sin_addr), parg->port_num, s_client_count);
     fflush(stdout);
-    /* Link client inside the mutex */
-    s_client_link(parg);
     pthread_mutex_unlock(&print_mutex);
     printing = 0;
     finished = false;
@@ -391,8 +391,7 @@ static void* login_worker(void* arg)
         printf("%s", strerror(errno));
     else
         printf("end of file");
-    client_count = ccounter_query(&ccm) - 1;
-    printf(" (%d)\n", client_count);
+    printf(" (%d)\n", s_client_count - 1);
     fflush(stdout);
     printing = 0;
 
@@ -413,7 +412,6 @@ static void* login_worker(void* arg)
 static void* shtup_worker(void* arg)
 {
     int retval;
-    int client_count;
     int rand_val;
     unsigned long shtup_count;
     struct sockaddr_in local_sa;
@@ -435,7 +433,7 @@ static void* shtup_worker(void* arg)
         pthread_exit(NULL);
     }
 
-    /* Accounting, including a semaphore hold. */
+    /* This prevents an excessive number of open file handles */
     ccounter_request(&ccm);
 
     /* Lock mutex early to keep connection numbers (con_num) in order. */
@@ -459,15 +457,14 @@ static void* shtup_worker(void* arg)
 
     timestamp(stdout, parg->con_num, 0);
     printf("open cnxn %s -> ", inet_ntoa(parg->addr.sin_addr));
-    client_count = ccounter_query(&ccm);
     printf("%s:%d (%d)\n",
-        inet_ntoa(local_sa.sin_addr), parg->port_num, client_count);
+        inet_ntoa(local_sa.sin_addr), parg->port_num, s_client_count);
     pthread_mutex_unlock(&print_mutex);
     for (shtup_count = 0 ; shtup_count < shtup_max ; )
     {
         if ((shtup_count % shtup_modulus) == 0)
         {
-            my_sleep(shtup_throttle * ccounter_query(&ccm));
+            my_sleep(shtup_throttle * s_client_count);
             pthread_mutex_lock(&print_mutex);
             timestamp(stdout, parg->con_num, 0);
             printf("   ...   %lu bytes   ...\n", shtup_count);
@@ -520,8 +517,7 @@ static void* shtup_worker(void* arg)
     printf("close cnxn: ");
     print_num(stdout, shtup_count);
     printf(" bytes sent");
-    client_count = ccounter_query(&ccm) - 1;
-    printf(" (%d)\n", client_count);
+    printf(" (%d)\n", s_client_count - 1);
     fflush(stdout);
 
     /* This fails so often with "endpoint is not connected" that it is not
@@ -540,7 +536,6 @@ static void* shtup_worker(void* arg)
 static void* collect_worker(void* arg)
 {
     char chr;
-    int client_count;
     int retval;
     FILE* writeFD;
     struct sockaddr_in local_sa;
@@ -548,7 +543,7 @@ static void* collect_worker(void* arg)
     socklen_t local_length = (socklen_t)sizeof(local_sa);
     struct Arg* parg = (struct Arg*)arg;
 
-    /* Accounting, including a semaphore hold. */
+    /* This prevents an excessive number of open file handles */
     ccounter_request(&ccm);
 
     /* Lock mutex early to keep connection numbers (con_num) in order. */
@@ -584,9 +579,8 @@ static void* collect_worker(void* arg)
 
     timestamp(stdout, parg->con_num, 0);
     printf("open cnxn %s -> ", inet_ntoa(parg->addr.sin_addr));
-    client_count = ccounter_query(&ccm);
     printf("%s:%d (%d)\n",
-        inet_ntoa(local_sa.sin_addr), parg->port_num, client_count);
+        inet_ntoa(local_sa.sin_addr), parg->port_num, s_client_count);
     fflush(stdout);
     struct timeval deadline;
 
@@ -631,8 +625,7 @@ static void* collect_worker(void* arg)
         printf("%s", strerror(errno));
     else
         printf("end of file");
-    client_count = ccounter_query(&ccm) - 1;
-    printf(" (%d)\n", client_count);
+    printf(" (%d)\n", s_client_count - 1);
     fflush(stdout);
 
     /* This fails so often with "endpoint is not connected" that it is not
@@ -812,12 +805,14 @@ static void s_client_link(struct Arg* parg)
     parg->next           = &s_clients;
     s_clients.prev->next = parg;
     s_clients.prev       = parg;
+    ++s_client_count;
 }
 
 static void s_client_unlink(struct Arg* parg)
 {
     parg->prev->next = parg->next;
     parg->next->prev = parg->prev;
+    --s_client_count;
 }
 
 static void signal_handler (int signal)

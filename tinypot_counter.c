@@ -106,28 +106,6 @@ int counter_release(counter_control *control)
     return pthread_error(unlock_error);
 }
 
-int counter_query(counter_control *control, int *count)
-{
-    if (control == NULL || control->implementation == NULL || count == NULL) {
-        errno = EINVAL;
-        return 1;
-    }
-
-    struct counter_control_impl *state = control->implementation;
-    int error = pthread_mutex_lock(&state->mutex);
-    if (pthread_error(error)) return 1;
-
-    if (state->count > INT_MAX) {
-        (void)pthread_mutex_unlock(&state->mutex);
-        errno = EOVERFLOW;
-        return 1;
-    }
-
-    *count = (int)(state->max_count - state->count);
-    error = pthread_mutex_unlock(&state->mutex);
-    return pthread_error(error);
-}
-
 int counter_destroy(counter_control *control)
 {
     if (control == NULL || control->implementation == NULL) {
@@ -172,17 +150,6 @@ void ccounter_release(counter_control* control)
         perror("counter_release");
         exit(1);
     }
-}
-
-int ccounter_query(counter_control* control)
-{
-    int count;
-    if (counter_query(control, &count) != 0)
-    {
-        perror("counter_query");
-        exit(1);
-    }
-    return count;
 }
 
 void ccounter_destroy(counter_control* control)
