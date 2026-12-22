@@ -68,6 +68,7 @@ static void s_client_unlink(struct Arg* arg);
 
 static void* login_worker(void* arg);
 static void* shtup_worker(void* arg);
+static void* collect_worker(void* arg);
 static void timestamp(FILE* fd, int con_num, int colon);
 static void my_sleep(double nsec);
 /* Note that the semantics of last argument are different
@@ -119,8 +120,7 @@ void process_report(void)
     fflush(stderr);
 }
 
-int process_connection(
-    bool do_shtup, bool do_yawn, int con_num, int port_num, int socketFD)
+int process_connection (Mode mode, int con_num, int port_num, int socketFD)
 {
     int retval;
     int optval;
@@ -168,10 +168,27 @@ int process_connection(
     parg->socketFD = socketFD;
     parg->connectFD = connectFD;
     parg->addr = addr;
-    parg->final_delay = (do_yawn ? YAWN_MAX_DELAY : NORMAL_MAX_DELAY);
-    retval = do_shtup                                                   ?
-        pthread_create(&thread_handle, NULL, shtup_worker, (void*)parg) :
-        pthread_create(&thread_handle, NULL, login_worker, (void*)parg) ;
+    parg->final_delay = ((mode == yawn) ? YAWN_MAX_DELAY : NORMAL_MAX_DELAY);
+    switch (mode)
+    {
+    case shtup:
+        retval = pthread_create(
+            &thread_handle, NULL, shtup_worker, (void*)parg);
+            break;
+    case login:
+    case yawn:
+        retval = pthread_create(
+            &thread_handle, NULL, login_worker, (void*)parg);
+        break;
+    case collect:
+        retval = pthread_create(
+            &thread_handle, NULL, collect_worker, (void*)parg);
+        break;
+    default:
+        fprintf(stderr, "Programming error %s line %d\n", __FILE__, __LINE__);
+        exit(EXIT_FAILURE);
+        break;
+    }
     if (retval != 0)
     {
         timestamp(stderr, parg->con_num, 0);
@@ -218,9 +235,9 @@ static void* login_worker(void* arg)
         timestamp(stderr, parg->con_num, 0);
         perror("getsockname failed");
         close(parg->connectFD);
-        free((void*)parg);
         pthread_mutex_unlock(&print_mutex);
         ccounter_release(&ccm);
+        free((void*)parg);
         pthread_exit(NULL);
     }
 
@@ -229,9 +246,9 @@ static void* login_worker(void* arg)
         timestamp(stderr, parg->con_num, 0);
         perror("fdopen failed");
         close(parg->connectFD);
-        free((void*)parg);
         pthread_mutex_unlock(&print_mutex);
         ccounter_release(&ccm);
+        free((void*)parg);
         pthread_exit(NULL);
     }
 
@@ -244,7 +261,7 @@ static void* login_worker(void* arg)
     printf("%s:%d (%d)\n",
         inet_ntoa(local_sa.sin_addr), parg->port_num, client_count);
     fflush(stdout);
-    /* Lock early to be inside the mutext */
+    /* Link client inside the mutex */
     s_client_link(parg);
     pthread_mutex_unlock(&print_mutex);
     printing = 0;
@@ -377,9 +394,6 @@ static void* login_worker(void* arg)
     client_count = ccounter_query(&ccm) - 1;
     printf(" (%d)\n", client_count);
     fflush(stdout);
-    /* Unlink early to be inside the mutex */
-    s_client_unlink(parg);
-    pthread_mutex_unlock(&print_mutex);
     printing = 0;
 
     /* This fails so often with "endpoint is not connected" that it is not
@@ -388,8 +402,11 @@ static void* login_worker(void* arg)
     close(parg->connectFD);
     fclose(writeFD);
 
-    free((void*)parg);
+    /* Unlink client inside the mutex */
+    s_client_unlink(parg);
+    pthread_mutex_unlock(&print_mutex);
     ccounter_release(&ccm);
+    free((void*)parg);
     pthread_exit(NULL);
 }
 
@@ -424,15 +441,19 @@ static void* shtup_worker(void* arg)
     /* Lock mutex early to keep connection numbers (con_num) in order. */
     pthread_mutex_lock(&print_mutex);
 
+    /* Link client inside the mutex */
+    s_client_link(parg);
+
     if (getsockname(
         parg->connectFD,(struct sockaddr*)(&local_sa), &local_length) == -1)
     {
         timestamp(stderr, parg->con_num, 0);
         perror("getsockname failed");
         close(parg->connectFD);
-        free((void*)parg);
+        s_client_unlink(parg);
         pthread_mutex_unlock(&print_mutex);
         ccounter_release(&ccm);
+        free((void*)parg);
         pthread_exit(NULL);
     }
 
@@ -441,8 +462,6 @@ static void* shtup_worker(void* arg)
     client_count = ccounter_query(&ccm);
     printf("%s:%d (%d)\n",
         inet_ntoa(local_sa.sin_addr), parg->port_num, client_count);
-    /* Lock early to be inside the mutex */
-    s_client_link(parg);
     pthread_mutex_unlock(&print_mutex);
     for (shtup_count = 0 ; shtup_count < shtup_max ; )
     {
@@ -473,7 +492,8 @@ static void* shtup_worker(void* arg)
                 /* timeout */
                 break;
             default:
-                fprintf(stderr, "Programming error, write.\n");
+                fprintf(stderr,
+                    "Programming error, %s line %d\n", __FILE__, __LINE__);
                 fflush(stderr);
                 break;
             }
@@ -503,16 +523,130 @@ static void* shtup_worker(void* arg)
     client_count = ccounter_query(&ccm) - 1;
     printf(" (%d)\n", client_count);
     fflush(stdout);
-    /* Unlock early to be inside the mutex */
-    s_client_unlink(parg);
-    pthread_mutex_unlock(&print_mutex);
 
     /* This fails so often with "endpoint is not connected" that it is not
      * interesting */
     shutdown(parg->connectFD, SHUT_RDWR);
     close(parg->connectFD);
-    free((void*)parg);
+
+    /* Unlink client inside the mutex */
+    s_client_unlink(parg);
+    pthread_mutex_unlock(&print_mutex);
     ccounter_release(&ccm);
+    free((void*)parg);
+    pthread_exit(NULL);
+}
+
+static void* collect_worker(void* arg)
+{
+    char chr;
+    int client_count;
+    int retval;
+    FILE* writeFD;
+    struct sockaddr_in local_sa;
+    bool finished = false;
+    socklen_t local_length = (socklen_t)sizeof(local_sa);
+    struct Arg* parg = (struct Arg*)arg;
+
+    /* Accounting, including a semaphore hold. */
+    ccounter_request(&ccm);
+
+    /* Lock mutex early to keep connection numbers (con_num) in order. */
+    pthread_mutex_lock(&print_mutex);
+
+    /* Link client inside the mutex */
+    s_client_link(parg);
+
+    if (getsockname(
+        parg->connectFD,(struct sockaddr*)(&local_sa), &local_length) == -1)
+    {
+        timestamp(stderr, parg->con_num, 0);
+        perror("getsockname failed");
+        close(parg->connectFD);
+        s_client_unlink(parg);
+        pthread_mutex_unlock(&print_mutex);
+        ccounter_release(&ccm);
+        free((void*)parg);
+        pthread_exit(NULL);
+    }
+
+    if ((writeFD = fdopen(parg->connectFD, "w")) == NULL)
+    {
+        timestamp(stderr, parg->con_num, 0);
+        perror("fdopen failed");
+        close(parg->connectFD);
+        s_client_unlink(parg);
+        pthread_mutex_unlock(&print_mutex);
+        ccounter_release(&ccm);
+        free((void*)parg);
+        pthread_exit(NULL);
+    }
+
+    timestamp(stdout, parg->con_num, 0);
+    printf("open cnxn %s -> ", inet_ntoa(parg->addr.sin_addr));
+    client_count = ccounter_query(&ccm);
+    printf("%s:%d (%d)\n",
+        inet_ntoa(local_sa.sin_addr), parg->port_num, client_count);
+    fflush(stdout);
+    struct timeval deadline;
+
+    /* Loop over incoming characters */
+    while (!finished)
+    {
+        gettimeofday(&deadline, NULL);
+        deadline.tv_sec += LINE_WAIT;
+        retval = timed_read(parg->connectFD, &chr, 1, &deadline);
+        switch (retval)
+        {
+        case 0:
+            /* Got no character */
+            finished = true;
+            break;
+        case 1:
+            /* Got a character, keep going */
+            putchar(chr);
+            ++bandwidth_bytes;
+            break;
+        case -1:
+            /* Read error */
+            finished = true;
+            break;
+        case -2:
+            /* timeout */
+            finished = true;
+            break;
+        default:
+            fprintf(stderr, "Programming error, %s:%d\n", __FILE__, __LINE__);
+            fflush(stderr);
+            finished = true;
+            break;
+        }
+
+    } /* Loop over incoming characters */
+
+    printf("\n");
+    timestamp(stdout, parg->con_num, 0);
+    printf("close cnxn: ");
+    if (retval == -1)
+        printf("%s", strerror(errno));
+    else
+        printf("end of file");
+    client_count = ccounter_query(&ccm) - 1;
+    printf(" (%d)\n", client_count);
+    fflush(stdout);
+
+    /* This fails so often with "endpoint is not connected" that it is not
+     * interesting */
+    shutdown(parg->connectFD, SHUT_RDWR);
+    close(parg->connectFD);
+    fclose(writeFD);
+
+    /* Unlink client inside the mutex */
+    s_client_unlink(parg);
+    pthread_mutex_unlock(&print_mutex);
+    ccounter_release(&ccm);
+
+    free((void*)parg);
     pthread_exit(NULL);
 }
 

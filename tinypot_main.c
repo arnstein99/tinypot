@@ -1,4 +1,4 @@
-static const char* version = "2.7.4";
+static const char* version = "2.8.0";
 
 #include <sys/types.h>
 #include <sys/socket.h>
@@ -15,8 +15,7 @@ static const char* version = "2.7.4";
 
 int main(int argc, char* argv[])
 {
-    int do_shtup = false;
-    int do_yawn = false;
+    Mode mode = login;
     int socketFD;
     int port_num;
     int index;
@@ -36,9 +35,10 @@ int main(int argc, char* argv[])
     case 1:
     case 2:
         fprintf(stderr,
-            "Usage: tinypot -shtup [address|-] portnum portnum ...\n"
-            "       tinypot -yawn  [address|-] portnum portnum ...\n"
-            "       tinypot        [address|-] portnum portnum ...\n");
+            "Usage: tinypot -shtup    [address|-] portnum portnum ...\n"
+            "       tinypot -yawn     [address|-] portnum portnum ...\n"
+            "       tinypot -collect  [address|-] portnum portnum ...\n"
+            "       tinypot           [address|-] portnum portnum ...\n");
         exit(EXIT_FAILURE);
         break;
     default:
@@ -50,11 +50,15 @@ int main(int argc, char* argv[])
     {
         if (strcmp("-shtup", argv[1]) == 0)
         {
-            do_shtup = true;
+            mode = shtup;
         }
         else if (strcmp("-yawn", argv[1]) == 0)
         {
-            do_yawn = true;
+            mode = yawn;
+        }
+        else if (strcmp("-collect", argv[1]) == 0)
+        {
+            mode = collect;
         }
         else
         {
@@ -197,8 +201,7 @@ int main(int argc, char* argv[])
                 exit(EXIT_FAILURE);
             }
             if (process_connection(
-                do_shtup, do_yawn, ++con_num, port_array[index],
-                    pds[index].fd) != 0)
+                mode, ++con_num, port_array[index], pds[index].fd) != 0)
             {
                 /* Too many open files, probably. */
                 for ( ; index < num_ports ; ++index)
